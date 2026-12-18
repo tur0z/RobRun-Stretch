@@ -1,8 +1,9 @@
 """Thin ctypes layer over the Win32 calls the tool needs.
 
 Everything here talks to the OS only through public user32/dwmapi APIs that act
-on window geometry, DWM composition and the cursor. Display modes are only read. Nothing reads or writes game memory, so it
-is safe to use next to EasyAntiCheat.
+on window geometry, DWM composition, the cursor and (for the Valorant profile) a
+temporary display mode. Nothing reads or writes game memory, so it is safe to use
+next to EasyAntiCheat and Vanguard.
 """
 from __future__ import annotations
 
@@ -61,6 +62,16 @@ MONITOR_DEFAULTTONEAREST = 2
 
 ENUM_CURRENT_SETTINGS = -1
 ENUM_REGISTRY_SETTINGS = -2
+
+DM_DISPLAYFIXEDOUTPUT = 0x20000000
+DM_PELSWIDTH = 0x00080000
+DM_PELSHEIGHT = 0x00100000
+DM_DISPLAYFREQUENCY = 0x00400000
+DMDFO_DEFAULT = 0
+DMDFO_STRETCH = 1
+CDS_FULLSCREEN = 0x00000004   # temporary: Windows drops it if this process dies
+CDS_TEST = 0x00000002
+DISP_CHANGE_SUCCESSFUL = 0
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
@@ -132,6 +143,9 @@ user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
 user32.MonitorFromPoint.restype = wt.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFOEXW)]
 user32.EnumDisplaySettingsW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(DEVMODEW)]
+user32.ChangeDisplaySettingsExW.argtypes = [wt.LPCWSTR, ctypes.POINTER(DEVMODEW), wt.HWND, wt.DWORD,
+                                            ctypes.c_void_p]
+user32.ChangeDisplaySettingsExW.restype = ctypes.c_long
 dwmapi.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
 
 
@@ -309,6 +323,43 @@ def current_display_mode(device: str | None) -> DisplayMode | None:
 def desktop_display_mode(device: str | None) -> DisplayMode | None:
     """The mode saved for the desktop (what Windows Settings shows)."""
     return _display_mode(device, ENUM_REGISTRY_SETTINGS)
+
+
+def supported_modes(device: str | None) -> set[tuple[int, int]]:
+    """Resolutions the driver lists for this monitor (any refresh rate)."""
+    modes, i = set(), 0
+    dm = DEVMODEW()
+    dm.dmSize = ctypes.sizeof(DEVMODEW)
+    while user32.EnumDisplaySettingsW(device, i, ctypes.byref(dm)):
+        modes.add((dm.dmPelsWidth, dm.dmPelsHeight))
+        i += 1
+    return modes
+
+
+def set_temporary_mode(device: str | None, width: int, height: int, frequency: int, stretch: bool) -> int:
+    """Switch the monitor to width x height until reset_display_mode() or this process exits.
+    Returns the DISP_CHANGE_* code (0 = done)."""
+    dm = DEVMODEW()
+    dm.dmSize = ctypes.sizeof(DEVMODEW)
+    dm.dmPelsWidth, dm.dmPelsHeight = width, height
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFIXEDOUTPUT
+    dm.dmDisplayFixedOutput = DMDFO_STRETCH if stretch else DMDFO_DEFAULT
+    if frequency > 1:
+        dm.dmDisplayFrequency = frequency
+        dm.dmFields |= DM_DISPLAYFREQUENCY
+    code = user32.ChangeDisplaySettingsExW(device, ctypes.byref(dm), None, CDS_TEST, None)
+    if code != DISP_CHANGE_SUCCESSFUL and frequency > 1:
+        # Not every refresh rate exists at a lower resolution; let the driver pick.
+        dm.dmFields &= ~DM_DISPLAYFREQUENCY
+        code = user32.ChangeDisplaySettingsExW(device, ctypes.byref(dm), None, CDS_TEST, None)
+    if code != DISP_CHANGE_SUCCESSFUL:
+        return code
+    return user32.ChangeDisplaySettingsExW(device, ctypes.byref(dm), None, CDS_FULLSCREEN, None)
+
+
+def reset_display_mode(device: str | None) -> int:
+    """Back to the mode saved in Windows settings."""
+    return user32.ChangeDisplaySettingsExW(device, None, None, 0, None)
 
 
 def style_dark_frame(hwnd: int) -> None:

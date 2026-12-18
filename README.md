@@ -1,6 +1,6 @@
-# RobRun Stretch
+# Stretch
 
-**Растянутое 4:3 для Rob-Run в один клик — без смены разрешения Windows.**
+**Растянутое 4:3 в один клик. Профили для Rob-Run и Valorant.**
 
 *Stretched 4:3 (1440×1080) for Rob-Run with one click, without changing the Windows desktop resolution. Open source, no network access, no injection into the game.*
 
@@ -28,9 +28,20 @@
 
 ## Как пользоваться
 
-1. Запустите `RobRunResolutionTool.exe`.
-2. Откройте **Настройки** и включите **«Растягивать на весь экран»**, если нужен растяг. Без него по бокам будут чёрные полосы.
+1. Запустите `Stretch.exe` и выберите игру.
+2. В профиле выберите разрешение (1440×1080, 1280×960 или 1024×768) и включите **«Растянуть на весь экран»**, если нужен растяг. Без него по бокам будут чёрные полосы.
 3. Нажмите **«Включить 4:3»**. Всё.
+
+### Valorant
+
+Valorant работает в эксклюзивном полноэкранном режиме под Vanguard, поэтому способ другой:
+
+- программа прописывает 4:3 и `bShouldLetterbox=False` в `GameUserSettings.ini` всех аккаунтов (`%LOCALAPPDATA%\VALORANT\Saved\Config`) и ставит файлу «только чтение»;
+- переключает монитор во **временный** режим 4:3 с растяжением. Если программа упадёт, Windows сама вернёт разрешение;
+- запускает игру через Riot Client;
+- когда игра закрыта (или 4:3 выключен), возвращает разрешение экрана и исходные ini-файлы.
+
+Если по бокам остаются полосы, включите в панели NVIDIA/AMD масштабирование «Во весь экран». Если монитор не знает режим 1440×1080, создайте его там же как своё разрешение.
 
 > При первом запуске Windows может показать «Система Windows защитила ваш компьютер». Это из-за того, что файл не подписан платным сертификатом. Нажмите **«Подробнее» → «Выполнить в любом случае»**. Если сомневаетесь — проверьте файл на [VirusTotal](https://www.virustotal.com) или соберите его сами из этого репозитория.
 
@@ -57,6 +68,8 @@
 | Пишет `HKCU\...\CurrentVersion\Run` — только если включить автозапуск | [`config.py`](config.py) | Запуск вместе с Windows |
 | Хранит настройки и лог в `%APPDATA%\RobRunResolutionTool` | [`config.py`](config.py) | Свои настройки |
 | Запускает игру через `steam://rungameid/4262460` | [`core/process_manager.py`](core/process_manager.py) | Кнопка, когда игра закрыта |
+| Valorant: меняет `GameUserSettings.ini` (с резервной копией) и временно разрешение монитора | [`core/valorant.py`](core/valorant.py) | Растянутое 4:3 в Valorant |
+| Valorant: читает `C:\ProgramData\Riot Games\RiotClientInstalls.json`, запускает Riot Client | [`core/valorant.py`](core/valorant.py) | Найти и запустить игру |
 
 ## Как это работает
 
@@ -69,16 +82,20 @@
 
 - **Растяг добавляет до одного кадра задержки** (≈4 мс при 240 Гц) — так работает обычная композиция Windows. G-SYNC/FreeSync в режиме растяга, скорее всего, работать не будет.
 - **Если разработчики отключат в игре Alt+Enter**, выберите в настройках игры оконный режим — дальше программа справится сама.
-- **Программа не связана с разработчиками Rob-Run** и не одобрена ими. Она не изменяет игру, но вы используете её на свой страх и риск.
+- **Программа не связана с разработчиками Rob-Run и Valorant** и не одобрена ими. Она не изменяет игру, но вы используете её на свой страх и риск.
 
 ## Сборка из исходников
 
-Нужны Windows 10/11 и Python 3.12+.
+Нужны Windows 10/11, Python 3.12+ и Node.js 20+.
 
 ```bash
+npm --prefix web install
+npm --prefix web run build
 pip install -r requirements.txt
 python main.py
 ```
+
+Интерфейс можно править отдельно в браузере (`npm --prefix web run dev`): без Qt вместо программы подставляется заглушка с теми же данными.
 
 Собрать один `.exe` (появится в `dist\`):
 
@@ -86,23 +103,25 @@ python main.py
 build.bat
 ```
 
-Режим разработчика с технической информацией и живым логом: `Ctrl+Shift+D` в главном окне или `python main.py --dev`.
+Живой лог для разработчика: `Ctrl+Shift+D` в главном окне.
 
 ## Структура проекта
 
 ```
 main.py                     запуск, одна копия программы, логирование
-config.py                   настройки, автозапуск
+config.py                   настройки профилей, автозапуск
 core/win32.py               обёртки Windows API (ctypes)
-core/process_manager.py     поиск игры в Steam, процесса и окна, запуск
-core/resolution_manager.py  включение/выключение 4:3, проверка результата
+core/process_manager.py     Rob-Run: поиск в Steam, процесса и окна, запуск
+core/resolution_manager.py  Rob-Run: включение/выключение 4:3, проверка результата
 core/compositor.py          DWM thumbnail, курсор
-core/game_prefs.py          сохранение/восстановление экранных настроек игры
-ui/controller.py            связка интерфейса и логики
-ui/main_window.py           главное окно, настройки, трей
+core/game_prefs.py          Rob-Run: сохранение/восстановление экранных настроек
+core/valorant.py            Valorant: ini, временный режим экрана, запуск
+ui/robrun_controller.py     профиль Rob-Run
+ui/valorant_controller.py   профиль Valorant
+ui/app_window.py            окно с веб-интерфейсом, мост QWebChannel, трей
 ui/stretch_overlay.py       растяг на весь экран
 ui/backdrop.py              чёрная подложка в режиме с полосами
-ui/widgets.py, ui/theme.py  кнопки, переключатели, стили
+web/                        интерфейс: React + Motion (собирается в web/dist)
 assets/                     фон и иконка
 ```
 

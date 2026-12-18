@@ -1,4 +1,4 @@
-"""Glue between the Qt UI and the Qt-free core.
+"""Rob-Run profile: glue between the UI and the Qt-free core.
 
 Threads:
   * GUI thread  — UI, 10 Hz ResolutionManager.tick(), backdrop.
@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 
 from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, QTimer, Signal, Slot
 
 import config
-from config import ConfigStore, TARGET_HEIGHT, TARGET_WIDTH
+from config import ConfigStore, PRESETS
 from core import game_prefs, process_manager, win32
 from core.process_manager import GameInstall, GameInstance
 from core.resolution_manager import ApplyError, ResolutionManager, classify
@@ -51,6 +51,11 @@ class Snapshot:
     message_kind: str          # info | ok | warn | error
     compat: str
     install_path: str
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["phase"] = self.phase.value
+        return d
 
 
 def _aspect_name(w: int, h: int) -> str:
@@ -118,7 +123,8 @@ class GameWatcher(QObject):
         self.poll()
 
 
-class Controller(QObject):
+class RobRunController(QObject):
+    GAME_ID = "robrun"
     state_changed = Signal(object)          # Snapshot
     notify = Signal(str, str, str)          # title, text, kind
     _watch_exe = Signal(str)
@@ -126,16 +132,16 @@ class Controller(QObject):
     def __init__(self, store: ConfigStore):
         super().__init__()
         self.store = store
-        self.cfg = store.settings
-        self.manager = ResolutionManager(TARGET_WIDTH, TARGET_HEIGHT)
-        self.manager.game_topmost = not self.cfg.stretch_mode
+        self.cfg = store.game(self.GAME_ID)
+        self.manager = ResolutionManager(self.cfg.width, self.cfg.height)
+        self.manager.game_topmost = not self.cfg.stretch
         self.backdrop = Backdrop()
         self.overlay = StretchOverlay()
         self._overlay_failed = False
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
 
-        self.install: GameInstall | None = process_manager.resolve_install(self.cfg.game_exe)
+        self.install: GameInstall | None = process_manager.resolve_install(self.cfg.exe)
         self.game: GameInstance | None = None
         self.phase = Phase.IDLE
         self.message, self.message_kind = "", "info"
@@ -231,12 +237,12 @@ class Controller(QObject):
         self._set_message("Запускаем Rob-Run — 4:3 включится, как только игра откроется…")
 
     def _start_enable(self, hwnd: int):
-        if self.cfg.prefs_snapshot is None:
-            self.store.update(prefs_snapshot=game_prefs.snapshot())
+        if self.cfg.restore is None:
+            self._update(restore=game_prefs.snapshot())
             log.info("Saved the game's screen prefs for restoring after exit")
         self.phase = Phase.APPLYING
         self._pending_apply = False
-        self._set_message("Включаем 4:3…")
+        self._set_message(f"Включаем {self.cfg.width}×{self.cfg.height}…")
         self._run("enable", lambda: self.manager.enable(hwnd))
 
     def disable(self):
@@ -257,7 +263,7 @@ class Controller(QObject):
                 self.notify.emit("Не удалось включить 4:3", error, "error")
             else:
                 self.phase = Phase.ACTIVE
-                self._set_message("Готово! Rob-Run работает в 4:3.", "ok")
+                self._set_message(f"Готово. Rob-Run в {self.cfg.width}×{self.cfg.height}.", "ok")
                 self.notify.emit("4:3 включён", "Rob-Run работает в 4:3. Рабочий стол не изменился.", "ok")
         elif op == "disable":
             self.phase = Phase.IDLE
@@ -273,7 +279,7 @@ class Controller(QObject):
     def set_game_exe(self, path: str):
         install = process_manager.resolve_install(path)  # empty path = Steam auto-detect
         self.install = install
-        self.store.update(game_exe=path)
+        self._update(exe=path)
         self._watch_exe.emit(self._exe_name())
         log.info("Game executable set to %s", install.exe if install else "(none)")
         self._refresh()
@@ -284,8 +290,23 @@ class Controller(QObject):
             self.set_game_exe("")
         return exe is not None
 
+    def _update(self, **changes):
+        self.store.update_game(self.GAME_ID, **changes)
+
+    def set_auto_apply(self, on: bool):
+        self._update(auto_apply=on)
+
+    def set_resolution(self, width: int, height: int) -> bool:
+        """Only while 4:3 is off: the size is fixed for a running session."""
+        if self.phase != Phase.IDLE or (width, height) not in PRESETS:
+            return False
+        self._update(width=width, height=height)
+        self.manager.target_w, self.manager.target_h = width, height
+        self._refresh()
+        return True
+
     def set_stretch(self, on: bool):
-        self.store.update(stretch_mode=on)
+        self._update(stretch=on)
         self.manager.game_topmost = not on
         self._overlay_failed = False
         if not on:
@@ -322,7 +343,7 @@ class Controller(QObject):
         self._refresh()
 
     def _restore_prefs_if_needed(self):
-        snap = self.cfg.prefs_snapshot
+        snap = self.cfg.restore
         if snap is None:
             return
         if self.game:  # Unity rewrites prefs on exit; only restore once it has quit
@@ -330,13 +351,13 @@ class Controller(QObject):
         try:
             n = game_prefs.restore(snap)
             log.info("Restored the game's screen prefs (%d values changed)", n)
-            self.store.update(prefs_snapshot=None)
+            self._update(restore=None)
         except OSError as e:
             log.error("Could not restore game prefs: %s", e)
 
     def startup_recovery(self):
         """Run once at launch: finish a restore a previous run could not complete."""
-        if self.cfg.prefs_snapshot is not None and not process_manager.find_game(self._exe_name()):
+        if self.cfg.restore is not None and not process_manager.find_game(self._exe_name()):
             log.info("Found a pending prefs restore from a previous session")
             self._restore_prefs_if_needed()
 
@@ -358,7 +379,7 @@ class Controller(QObject):
                 self._pending_apply = False
                 self._set_message("Rob-Run так и не открылась. Запустите игру и нажмите кнопку ещё раз.",
                                   "error")
-        elif (self.phase == Phase.IDLE and self.cfg.auto_apply_on_launch and g and g.hwnd
+        elif (self.phase == Phase.IDLE and self.cfg.auto_apply and g and g.hwnd
               and g.hwnd != self._auto_applied_hwnd and self._game_ready()):
             self._auto_applied_hwnd = g.hwnd
             log.info("Auto-applying 4:3 to the new game window")
@@ -389,7 +410,7 @@ class Controller(QObject):
             # nothing flickers, and coming back is a single window show.
             self._hide_visuals()
             return
-        if self.cfg.stretch_mode and not self._overlay_failed:
+        if self.cfg.stretch and not self._overlay_failed:
             try:
                 self.overlay.show(self.game.hwnd, res.monitor_rect, res.client_rect)
                 self.backdrop.conceal()
@@ -422,9 +443,9 @@ class Controller(QObject):
             game_res = f"{w}×{h}"
             aspect = _aspect_name(w, h)
             four_three = self.phase == Phase.ACTIVE and aspect == "4:3"
-            game_mode = "4:3 window" if self.phase == Phase.ACTIVE else classify(g.hwnd).value
+            game_mode = "4:3 с полосами" if self.phase == Phase.ACTIVE else classify(g.hwnd).value
             if self.phase == Phase.ACTIVE and self.stretched:
-                game_mode = f"4:3 stretched to {mon.rect.width}×{mon.rect.height}"
+                game_mode = f"4:3 растянут на {mon.rect.width}×{mon.rect.height}"
 
         compat = ""
         if self.install and self.install.unity_version:
@@ -432,7 +453,7 @@ class Controller(QObject):
         if g and g.hwnd and win32.is_window(g.hwnd):
             ok = win32.get_class_name(g.hwnd) == config.GAME_WINDOW_CLASS
             compat = (compat + "  ·  " if compat else "") + \
-                ("Live 4:3 supported" if ok else "Unknown window type")
+                ("окно Unity" if ok else "неизвестный тип окна")
 
         self.state_changed.emit(Snapshot(
             phase=self.phase, running=running, booting=booting, desktop=desktop,

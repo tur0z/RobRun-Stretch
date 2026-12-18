@@ -1,4 +1,4 @@
-"""Rob-Run Resolution Tool — entry point."""
+"""Stretch — entry point."""
 from __future__ import annotations
 
 import ctypes
@@ -10,16 +10,12 @@ if sys.platform != "win32":
     sys.exit("This tool only runs on Windows.")
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 import config
 from config import APP_ID, APP_NAME, APP_VERSION, ConfigStore
-from ui import theme
-from ui.controller import Controller
-from ui.main_window import MainWindow, QtLogBridge
-from ui.widgets import app_icon
+from ui.app_window import MainWindow, QtLogBridge, app_icon
 
 INSTANCE_KEY = f"{APP_ID}-single-instance"
 
@@ -73,15 +69,8 @@ def main() -> int:
     log = logging.getLogger("main")
     log.info("%s %s starting", APP_NAME, APP_VERSION)
 
-    font = QFont(theme.BODY_FAMILY)
-    font.setPixelSize(13)
-    app.setFont(font)
-    app.setStyleSheet(theme.STYLESHEET)
-
     store = ConfigStore()
-    controller = Controller(store)
-    controller.startup_recovery()
-    window = MainWindow(controller, bridge)
+    window = MainWindow(store, bridge)
 
     server = QLocalServer()
     QLocalServer.removeServer(INSTANCE_KEY)

@@ -9,17 +9,18 @@ import winreg
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-APP_NAME = "Rob-Run Resolution Tool"
-APP_ID = "RobRunResolutionTool"
-APP_VERSION = "1.0.0"
+APP_NAME = "Stretch"
+APP_ID = "RobRunResolutionTool"   # kept so existing settings, autostart and single-instance carry over
+APP_VERSION = "2.0.0"
 
+# --- Rob-Run -------------------------------------------------------------------
 STEAM_APP_ID = 4262460
 GAME_EXE_NAME = "ROB RUN.exe"
 GAME_WINDOW_CLASS = "UnityWndClass"
 UNITY_PREFS_KEY = r"Software\Kefir\ROB RUN"
 
-TARGET_WIDTH = 1440
-TARGET_HEIGHT = 1080
+# 4:3 render sizes offered in every profile; the first one is the default.
+PRESETS: list[tuple[int, int]] = [(1440, 1080), (1280, 960), (1024, 768)]
 
 DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_ID
 CONFIG_PATH = DATA_DIR / "settings.json"
@@ -31,28 +32,54 @@ log = logging.getLogger(__name__)
 
 
 @dataclass
+class GameSettings:
+    exe: str = ""
+    stretch: bool = True
+    width: int = PRESETS[0][0]
+    height: int = PRESETS[0][1]
+    auto_apply: bool = False
+    # Rob-Run: snapshot of Unity "Screenmanager" registry prefs.
+    # Valorant: original GameUserSettings.ini files and display mode.
+    # Kept while a session may still leave traces; restored once the game has exited.
+    restore: dict | None = field(default=None)
+
+
+@dataclass
 class Settings:
-    game_exe: str = ""
     launch_with_windows: bool = False
     minimize_to_tray: bool = True
-    auto_apply_on_launch: bool = False
-    stretch_mode: bool = False
     tray_hint_shown: bool = False
-    # Snapshot of the game's Unity "Screenmanager" registry prefs, kept while a
-    # 4:3 session may still leave traces; restored once the game has exited.
-    prefs_snapshot: dict | None = field(default=None)
+    last_game: str = ""
+    games: dict[str, GameSettings] = field(default_factory=dict)
+
+
+GAME_IDS = ("robrun", "valorant")
+
+
+def _migrate(raw: dict) -> dict:
+    """1.x stored Rob-Run options at the top level."""
+    if "games" in raw:
+        return raw
+    rob = {"exe": raw.get("game_exe", ""), "stretch": raw.get("stretch_mode", True),
+           "auto_apply": raw.get("auto_apply_on_launch", False), "restore": raw.get("prefs_snapshot")}
+    return {**raw, "games": {"robrun": rob}}
 
 
 class ConfigStore:
     def __init__(self, path: Path = CONFIG_PATH):
         self.path = path
         self.settings = self._load()
+        for gid in GAME_IDS:
+            self.settings.games.setdefault(gid, GameSettings())
 
     def _load(self) -> Settings:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            known = {k: v for k, v in raw.items() if k in Settings.__dataclass_fields__}
-            return Settings(**known)
+            raw = _migrate(json.loads(self.path.read_text(encoding="utf-8")))
+            known = {k: v for k, v in raw.items() if k in Settings.__dataclass_fields__ and k != "games"}
+            games = {}
+            for gid, g in (raw.get("games") or {}).items():
+                games[gid] = GameSettings(**{k: v for k, v in g.items() if k in GameSettings.__dataclass_fields__})
+            return Settings(**known, games=games)
         except FileNotFoundError:
             return Settings()
         except (OSError, ValueError, TypeError) as e:
@@ -68,6 +95,15 @@ class ConfigStore:
     def update(self, **changes) -> None:
         for k, v in changes.items():
             setattr(self.settings, k, v)
+        self.save()
+
+    def game(self, gid: str) -> GameSettings:
+        return self.settings.games[gid]
+
+    def update_game(self, gid: str, **changes) -> None:
+        g = self.settings.games[gid]
+        for k, v in changes.items():
+            setattr(g, k, v)
         self.save()
 
 
